@@ -217,6 +217,55 @@ class CliTests(unittest.TestCase):
             result = self.run_report(outdir)
             self.assertEqual(result.returncode, 0)
 
+    def _semgrep_fixture(self, outdir, count):
+        results = []
+        for index in range(count):
+            results.append({
+                "check_id": f"rule{index}",
+                "path": f"file{index}.py",
+                "start": {"line": index + 1},
+                "extra": {
+                    "severity": "ERROR",
+                    "message": f"issue {index}",
+                    "metadata": {"fix": "apply the fix"},
+                },
+            })
+        write_json(outdir / "semgrep.json", {"results": results})
+
+    def test_free_report_truncates_and_omits_fixes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            self._semgrep_fixture(outdir, 7)
+            result = self.run_report(outdir, "--free")
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertEqual(text.count("\n### "), 5)
+            self.assertIn("2 more finding(s) are not shown.", text)
+            self.assertIn("comprehensive paid engagement", text)
+            self.assertNotIn("- **Fix:**", text)
+
+    def test_default_report_lists_all_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            self._semgrep_fixture(outdir, 7)
+            result = self.run_report(outdir)
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertEqual(text.count("\n### "), 7)
+            self.assertIn("- **Fix:**", text)
+            self.assertNotIn("comprehensive paid engagement", text)
+
+    def test_free_report_with_fewer_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            self._semgrep_fixture(outdir, 2)
+            result = self.run_report(outdir, "--free")
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertEqual(text.count("\n### "), 2)
+            self.assertNotIn("more finding(s) are not shown", text)
+            self.assertIn("comprehensive paid engagement", text)
+
     def test_invalid_json_warns_and_continues(self):
         with tempfile.TemporaryDirectory() as tmp:
             outdir = Path(tmp)

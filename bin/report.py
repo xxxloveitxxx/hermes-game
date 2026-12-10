@@ -12,6 +12,12 @@ from datetime import datetime, timezone
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 SEV_RANK = {severity: index for index, severity in enumerate(SEVERITIES)}
 
+FREE_NOTE = (
+    "_This is a preliminary scan. The full finding list, business-impact "
+    "prioritization, and verified remediation steps are included in the "
+    "comprehensive paid engagement._"
+)
+
 
 @dataclass
 class Finding:
@@ -174,7 +180,32 @@ def read_versions(path: str) -> str:
         return handle.read().strip()
 
 
-def render(findings: list[Finding], target: str, client: str, top_n: int, versions: str) -> str:
+def _finding_lines(index: int, finding: Finding, include_fix: bool) -> list[str]:
+    lines = [
+        f"### {index}. {finding.title}",
+        "",
+        f"- **Severity:** {finding.severity.capitalize()}",
+        f"- **Tool:** {finding.tool}",
+        f"- **Location:** `{finding.location}`",
+    ]
+    if finding.description:
+        lines.append(f"- **What it is:** {finding.description}")
+    if include_fix and finding.remediation:
+        lines.append(f"- **Fix:** {finding.remediation}")
+    if finding.reference:
+        lines.append(f"- **Reference:** {finding.reference}")
+    lines.append("")
+    return lines
+
+
+def render(
+    findings: list[Finding],
+    target: str,
+    client: str,
+    top_n: int,
+    versions: str,
+    free: bool = False,
+) -> str:
     counts = {severity: 0 for severity in SEVERITIES}
     for finding in findings:
         counts[finding.severity] += 1
@@ -207,22 +238,20 @@ def render(findings: list[Finding], target: str, client: str, top_n: int, versio
     else:
         lines.append("No findings were produced. Confirm the target was scanned.")
 
-    lines += ["", "## All findings", ""]
-    for index, finding in enumerate(findings, start=1):
-        lines += [
-            f"### {index}. {finding.title}",
-            "",
-            f"- **Severity:** {finding.severity.capitalize()}",
-            f"- **Tool:** {finding.tool}",
-            f"- **Location:** `{finding.location}`",
-        ]
-        if finding.description:
-            lines.append(f"- **What it is:** {finding.description}")
-        if finding.remediation:
-            lines.append(f"- **Fix:** {finding.remediation}")
-        if finding.reference:
-            lines.append(f"- **Reference:** {finding.reference}")
-        lines.append("")
+    if free:
+        shown = findings[:top_n]
+        lines += ["", "## Findings preview", ""]
+        for index, finding in enumerate(shown, start=1):
+            lines += _finding_lines(index, finding, include_fix=False)
+        hidden = len(findings) - len(shown)
+        if hidden > 0:
+            lines += [f"_{hidden} more finding(s) are not shown._", ""]
+        if findings:
+            lines += [FREE_NOTE, ""]
+    else:
+        lines += ["", "## All findings", ""]
+        for index, finding in enumerate(findings, start=1):
+            lines += _finding_lines(index, finding, include_fix=True)
 
     lines += ["## Appendix", ""]
     if versions:
@@ -243,6 +272,12 @@ def main() -> None:
     parser.add_argument("--client", default="", help="client name for the report title")
     parser.add_argument("--top", type=int, default=5, help="number of priority findings")
     parser.add_argument(
+        "--free",
+        "--preview",
+        action="store_true",
+        help="show only the top findings and omit fix guidance",
+    )
+    parser.add_argument(
         "--fail-on",
         choices=["none", *SEVERITIES],
         default="none",
@@ -259,7 +294,7 @@ def main() -> None:
     findings.sort(key=lambda item: (SEV_RANK[item.severity], item.tool, item.title))
 
     versions = read_versions(os.path.join(args.out, "versions.txt"))
-    report = render(findings, args.target, args.client, args.top, versions)
+    report = render(findings, args.target, args.client, args.top, versions, free=args.free)
     report_path = os.path.join(args.out, "report.md")
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write(report)

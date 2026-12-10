@@ -1,8 +1,48 @@
-# hermes-game
-A game built with Hermes Agent and OpenHands
+# Hermes Security Audit Kit
 
-> The game source is not currently in this repository. What is here is the
-> security-audit kit that was scaffolded alongside it.
+A hardened, batch-capable security scanner for GitHub repositories. Combines
+Semgrep, Trivy, Gitleaks, and Syft to surface historical secrets, dependency
+risks, and misconfigurations — with full commit history scanning and pinned
+tool versions.
+
+## Who this is for
+
+- Founders and engineering leads who need a straight answer on "are we exposed?"
+- Teams preparing for due diligence, a customer security review, or an investor ask.
+- Teams with years of history, many contributors, or repos that have never been scanned.
+- Anyone who wants the scan wired into CI instead of run once and forgotten.
+
+## Free vs. paid
+
+**Free (this repo):** run the scanner yourself and get a ranked preview: the top
+5 findings, the severity mix, and the file/line for each. No fix instructions,
+no retest, no sign-off.
+
+```bash
+FREE=1 bash bin/scan.sh . out   # gated preview: top 5, no fix guidance
+```
+
+Send `out/report.md` only. The raw JSON in `out/` contains the full finding list
+and is not part of the free preview.
+
+**Paid engagement:**
+
+- Full finding list, deduplicated and manually verified.
+- Business-impact prioritization: what to fix before the demo, the fundraise,
+  or the customer review, and what can wait.
+- A concrete remediation plan, or remediation done with your team.
+- Re-test after fixes, with before/after evidence.
+- A signed report you can hand to a customer, investor, or auditor.
+- Optional: CI/pre-commit wiring and a monthly re-scan retainer.
+
+**What this is not:** a penetration test, a compliance certification, or legal
+advice. It finds exposed secrets, vulnerable dependencies, and risky
+configuration. It does not prove the absence of other issues.
+
+## Responsible use
+
+Only scan repositories you own or are explicitly authorized to test. If you
+find a live credential, do not use it: rotate it and disclose it privately.
 
 ## Security scan
 

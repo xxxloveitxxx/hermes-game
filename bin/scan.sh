@@ -2,6 +2,7 @@
 # Run the scanner suite against a target and build the report.
 # Usage: bash bin/scan.sh [target] [outdir]
 # Set FAIL_ON=critical|high|medium|low to exit non-zero on findings (default: none).
+# Set FREE=1 to write the gated preview report (top 5, no fix guidance).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,6 +13,7 @@ OUT="${2:-out}"
 NAME="$(basename "$TARGET")"
 [ "$TARGET" = "." ] && NAME="$(basename "$PWD")"
 FAIL_ON="${FAIL_ON:-none}"
+FREE="${FREE:-0}"
 mkdir -p "$OUT"
 
 require() {
@@ -101,4 +103,6 @@ fi
   echo "syft:     $(syft version 2>/dev/null | head -n1 || echo n/a)"
 } > "$OUT/versions.txt"
 
-python3 "$SCRIPT_DIR/report.py" --out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON"
+ARGS=(--out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON")
+[ "$FREE" = "1" ] && ARGS+=(--free)
+python3 "$SCRIPT_DIR/report.py" "${ARGS[@]}"
