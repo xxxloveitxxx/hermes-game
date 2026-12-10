@@ -39,6 +39,31 @@ bash bin/scan.sh /path/to/repo out
 FAIL_ON=critical bash bin/scan.sh . out
 ```
 
+### Scan a list of remote repositories
+
+`bin/scan-list.sh` clones each repo in a list (full history, so secret scanning
+sees every commit), scans it, and writes one report per repo plus an index.
+
+1. Add URLs to `repos.txt`, one per line (`#` comments are ignored).
+2. For private repos, export a fine-grained, read-only token:
+
+```bash
+export GITHUB_TOKEN="github_pat_..."
+```
+
+3. Run it:
+
+```bash
+bash bin/scan-list.sh repos.txt
+```
+
+4. Read `out-batch/summary.md` and `out-batch/<owner_repo>/report.md`.
+   Add `--keep` as the first argument to keep the clones for inspection.
+
+Only scan repositories you own or are explicitly authorized to test. The
+script uses full clones because Gitleaks cannot lazy-fetch blobs from a
+partial clone.
+
 ### CI and pre-commit
 
 - `.github/workflows/security-scan.yml` runs the scan on push and pull requests,

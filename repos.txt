@@ -1,0 +1,3 @@
+# One repository URL per line. Lines starting with # are ignored.
+https://github.com/xxxloveitxxx/hermes-game
+https://github.com/xxxloveitxxx/ai-agents-workflow

@@ -4,6 +4,7 @@
 # Set FAIL_ON=critical|high|medium|low to exit non-zero on findings (default: none).
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$HOME/.local/bin:$PATH"
 
 TARGET="${1:-.}"
@@ -100,4 +101,4 @@ fi
   echo "syft:     $(syft version 2>/dev/null | head -n1 || echo n/a)"
 } > "$OUT/versions.txt"
 
-python3 bin/report.py --out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON"
+python3 "$SCRIPT_DIR/report.py" --out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON"
