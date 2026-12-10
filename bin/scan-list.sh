@@ -6,10 +6,16 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 KEEP=false
-if [ "${1:-}" = "--keep" ]; then
-  KEEP=true
-  shift
-fi
+DRY_RUN=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --keep) KEEP=true; shift ;;
+    --dry-run) DRY_RUN=true; shift ;;
+    --) shift; break ;;
+    -*) echo "ERROR: unknown option '$1'" >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
 
 REPO_LIST="${1:-repos.txt}"
 OUT_BASE="${2:-out-batch}"
@@ -24,6 +30,27 @@ REPO_COUNT=$(grep -cvE '^[[:space:]]*(#|$)' "$REPO_LIST" || true)
 echo "Starting batch scan of $REPO_COUNT repositories..."
 echo "WARNING: only scan repositories you own or are authorized to test." >&2
 echo "WARNING: batch cloning can hit rate limits; use a read-only token for private repos." >&2
+
+parse_repo() {
+  local repo_url="$1"
+  clean_url=$(printf '%s' "$repo_url" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/\.git$//; s#/$##')
+  if [[ "$clean_url" =~ github\.com[:/]([^/]+)/([^/]+) ]]; then
+    safe_name="${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"
+  else
+    safe_name=$(printf '%s' "$clean_url" | sed -E 's#^[a-zA-Z]+://##; s#[^a-zA-Z0-9]+#_#g; s#^_+##; s#_+$##')
+  fi
+  [ -n "$safe_name" ] || safe_name="repo_$RANDOM"
+}
+
+if [ "$DRY_RUN" = true ]; then
+  echo "Dry run: $REPO_COUNT repositories"
+  while IFS= read -r repo_url || [ -n "$repo_url" ]; do
+    [[ -z "$repo_url" || "$repo_url" =~ ^[[:space:]]*# ]] && continue
+    parse_repo "$repo_url"
+    printf '%s -> %s\n' "$clean_url" "$safe_name"
+  done < "$REPO_LIST"
+  exit 0
+fi
 
 mkdir -p "$OUT_BASE"
 TEMP_ROOT="$(mktemp -d)"
@@ -65,14 +92,7 @@ clone_repo() {
 while IFS= read -r repo_url || [ -n "$repo_url" ]; do
   [[ -z "$repo_url" || "$repo_url" =~ ^[[:space:]]*# ]] && continue
 
-  clean_url=$(printf '%s' "$repo_url" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/\.git$//; s#/$##')
-
-  if [[ "$clean_url" =~ github\.com[:/]([^/]+)/([^/]+) ]]; then
-    safe_name="${BASH_REMATCH[1]}_${BASH_REMATCH[2]}"
-  else
-    safe_name=$(printf '%s' "$clean_url" | sed -E 's#^[a-zA-Z]+://##; s#[^a-zA-Z0-9]+#_#g; s#^_+##; s#_+$##')
-  fi
-  [ -n "$safe_name" ] || safe_name="repo_$RANDOM"
+  parse_repo "$repo_url"
 
   temp_dir="$TEMP_ROOT/$safe_name"
   repo_out="$OUT_BASE/$safe_name"

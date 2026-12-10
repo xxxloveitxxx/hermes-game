@@ -1,0 +1,274 @@
+"""Tests for bin/report.py and bin/scan-list.sh."""
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REPORT = ROOT / "bin" / "report.py"
+SCAN_LIST = ROOT / "bin" / "scan-list.sh"
+
+spec = importlib.util.spec_from_file_location("report", REPORT)
+report = importlib.util.module_from_spec(spec)
+sys.modules["report"] = report
+spec.loader.exec_module(report)
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+class SeverityTests(unittest.TestCase):
+    def test_normalizes_common_values(self):
+        cases = {
+            "CRITICAL": "critical",
+            "ERROR": "high",
+            "HIGH": "high",
+            "WARNING": "medium",
+            "MODERATE": "medium",
+            "INFO": "info",
+            "note": "low",
+            "informational": "low",
+            "weird": "medium",
+            "": "medium",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(report.normalize_severity(value), expected)
+
+
+class LoaderTests(unittest.TestCase):
+    def test_semgrep_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "semgrep.json"
+            write_json(path, {
+                "results": [{
+                    "check_id": "python.lang.security.eval",
+                    "path": "app.py",
+                    "start": {"line": 10},
+                    "extra": {
+                        "severity": "ERROR",
+                        "message": "Avoid eval",
+                        "metadata": {
+                            "references": ["https://example.test/rule"],
+                            "fix": "Use ast.literal_eval",
+                        },
+                    },
+                }]
+            })
+            findings = report.load_semgrep(str(path))
+        self.assertEqual(len(findings), 1)
+        finding = findings[0]
+        self.assertEqual(finding.tool, "semgrep")
+        self.assertEqual(finding.title, "eval")
+        self.assertEqual(finding.severity, "high")
+        self.assertEqual(finding.location, "app.py:10")
+        self.assertEqual(finding.description, "Avoid eval")
+        self.assertEqual(finding.remediation, "Use ast.literal_eval")
+        self.assertEqual(finding.reference, "https://example.test/rule")
+
+    def test_trivy_vulnerability_secret_misconfig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trivy.json"
+            write_json(path, {"Results": [{
+                "Target": "requirements.txt",
+                "Vulnerabilities": [{
+                    "VulnerabilityID": "CVE-2099-0001",
+                    "PkgName": "pillow",
+                    "InstalledVersion": "1.0",
+                    "FixedVersion": "2.0",
+                    "Severity": "CRITICAL",
+                    "Title": "Bad pillow",
+                    "PrimaryURL": "https://cve.test/1",
+                }],
+                "Secrets": [{
+                    "RuleID": "aws-access-key",
+                    "Title": "AWS Access Key",
+                    "Severity": "HIGH",
+                    "StartLine": 3,
+                }],
+                "Misconfigurations": [{
+                    "ID": "DS001",
+                    "Title": "Runs as root",
+                    "Severity": "MEDIUM",
+                    "Description": "Container runs as root",
+                    "Resolution": "Add a USER instruction",
+                    "References": ["https://example.test/ds001"],
+                    "CauseMetadata": {"StartLine": 5},
+                }],
+            }]})
+            findings = report.load_trivy(str(path))
+        self.assertEqual(len(findings), 3)
+        by_title = {finding.title: finding for finding in findings}
+        vuln = by_title["CVE-2099-0001 in pillow"]
+        self.assertEqual(vuln.severity, "critical")
+        self.assertEqual(vuln.remediation, "Upgrade pillow to 2.0.")
+        self.assertEqual(vuln.location, "requirements.txt")
+        secret = by_title["AWS Access Key"]
+        self.assertEqual(secret.location, "requirements.txt:3")
+        misconfig = by_title["Runs as root"]
+        self.assertEqual(misconfig.location, "requirements.txt:5")
+        self.assertEqual(misconfig.remediation, "Add a USER instruction")
+
+    def test_gitleaks_accepts_list_and_object(self):
+        item = {
+            "Description": "AWS Access Key",
+            "File": "app.py",
+            "StartLine": 4,
+            "RuleID": "aws-access-key",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            list_path = Path(tmp) / "list.json"
+            obj_path = Path(tmp) / "obj.json"
+            write_json(list_path, [item])
+            write_json(obj_path, {"findings": [item]})
+            from_list = report.load_gitleaks(str(list_path))
+            from_obj = report.load_gitleaks(str(obj_path))
+        self.assertEqual(len(from_list), 1)
+        self.assertEqual(len(from_obj), 1)
+        self.assertEqual(from_list[0].severity, "high")
+        self.assertEqual(from_list[0].location, "app.py:4")
+
+
+class DedupeTests(unittest.TestCase):
+    def test_merges_same_secret_location_across_tools(self):
+        findings = [
+            report.Finding(tool="trivy", title="AWS Access Key", severity="critical", location="app.py:4"),
+            report.Finding(tool="gitleaks", title="AWS Access Key", severity="high", location="app.py:4"),
+        ]
+        merged = report.dedupe(findings)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0].severity, "critical")
+
+    def test_keeps_distinct_locations(self):
+        findings = [
+            report.Finding(tool="semgrep", title="eval", severity="high", location="a.py:1"),
+            report.Finding(tool="semgrep", title="eval", severity="high", location="a.py:2"),
+        ]
+        self.assertEqual(len(report.dedupe(findings)), 2)
+
+    def test_keeps_distinct_titles(self):
+        findings = [
+            report.Finding(tool="semgrep", title="eval", severity="high", location="a.py:1"),
+            report.Finding(tool="semgrep", title="exec", severity="high", location="a.py:1"),
+        ]
+        self.assertEqual(len(report.dedupe(findings)), 2)
+
+
+class RenderTests(unittest.TestCase):
+    def test_report_contains_summary_and_finding(self):
+        findings = [
+            report.Finding(
+                tool="trivy",
+                title="CVE-2099-0001 in pillow",
+                severity="critical",
+                location="requirements.txt",
+                description="Bad pillow",
+                remediation="Upgrade pillow to 2.0.",
+                reference="https://cve.test/1",
+            )
+        ]
+        text = report.render(findings, "target", "Acme", 5, "semgrep: 1.0")
+        self.assertIn("# Security Audit — Acme", text)
+        self.assertIn("| Critical | 1 |", text)
+        self.assertIn("CVE-2099-0001 in pillow", text)
+        self.assertIn("requirements.txt", text)
+        self.assertIn("Upgrade pillow to 2.0.", text)
+
+
+class CliTests(unittest.TestCase):
+    def run_report(self, outdir, *args):
+        return subprocess.run(
+            [sys.executable, str(REPORT), "--out", str(outdir), "--target", "target", *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_fail_on_critical_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            write_json(outdir / "trivy.json", {"Results": [{
+                "Target": "requirements.txt",
+                "Vulnerabilities": [{
+                    "VulnerabilityID": "CVE-2099-0001",
+                    "PkgName": "pillow",
+                    "Severity": "CRITICAL",
+                }],
+            }]})
+            result = self.run_report(outdir, "--fail-on", "critical")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("FAIL: 1 finding(s) at or above critical", result.stderr)
+            self.assertTrue((outdir / "report.md").exists())
+
+    def test_fail_on_none_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            write_json(outdir / "trivy.json", {"Results": [{
+                "Target": "requirements.txt",
+                "Vulnerabilities": [{
+                    "VulnerabilityID": "CVE-2099-0001",
+                    "PkgName": "pillow",
+                    "Severity": "CRITICAL",
+                }],
+            }]})
+            result = self.run_report(outdir)
+            self.assertEqual(result.returncode, 0)
+
+    def test_invalid_json_warns_and_continues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / "semgrep.json").write_text("<html>rate limited</html>", encoding="utf-8")
+            result = self.run_report(outdir)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("could not read", result.stderr)
+            self.assertTrue((outdir / "report.md").exists())
+
+    def test_missing_files_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_report(Path(tmp))
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("not found", result.stderr)
+
+
+class ScanListTests(unittest.TestCase):
+    def test_dry_run_parses_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            listfile = Path(tmp) / "repos.txt"
+            listfile.write_text(
+                "# comment\n"
+                "\n"
+                "https://github.com/owner/repo1\n"
+                "https://github.com/owner/repo2.git\n"
+                "https://github.com/owner/repo3/\n"
+                "git@github.com:owner/repo4\n"
+                "https://gitlab.com/group/proj\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["bash", str(SCAN_LIST), "--dry-run", str(listfile)],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Dry run: 5 repositories", result.stdout)
+        self.assertIn("https://github.com/owner/repo1 -> owner_repo1", result.stdout)
+        self.assertIn("https://github.com/owner/repo2 -> owner_repo2", result.stdout)
+        self.assertIn("https://github.com/owner/repo3 -> owner_repo3", result.stdout)
+        self.assertIn("git@github.com:owner/repo4 -> owner_repo4", result.stdout)
+        self.assertIn("https://gitlab.com/group/proj -> gitlab_com_group_proj", result.stdout)
+
+    def test_missing_list_exits_nonzero(self):
+        result = subprocess.run(
+            ["bash", str(SCAN_LIST), "--dry-run", "/nonexistent/repos.txt"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not found", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

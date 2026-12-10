@@ -22,10 +22,15 @@ Scan only code you own or are explicitly authorized to test.
 ### Prerequisites (outside the devcontainer)
 
 ```bash
-python3 -m pip install --user semgrep
+python3 -m pip install --user "semgrep==1.189.0"
 brew install trivy gitleaks syft        # macOS
 # or run .devcontainer/install-tools.sh on Linux
 ```
+
+`install-tools.sh` pins Semgrep, Trivy, Gitleaks, Syft and Grype to known
+versions and verifies the SHA-256 checksum of every download. Override a
+version with `SEMGREP_VERSION`, `TRIVY_VERSION`, `GITLEAKS_VERSION`,
+`SYFT_VERSION`, or `GRYPE_VERSION`.
 
 ### Scan another repo
 
@@ -37,6 +42,13 @@ bash bin/scan.sh /path/to/repo out
 
 ```bash
 FAIL_ON=critical bash bin/scan.sh . out
+```
+
+### Tests
+
+```bash
+make test              # unit tests; no external tools needed
+make test-integration  # full scan of a temp repo containing a fake secret
 ```
 
 ### Scan a list of remote repositories

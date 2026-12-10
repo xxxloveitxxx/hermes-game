@@ -28,14 +28,19 @@ jobs:
           python-version: "3.12"
 
       - name: Install scanners
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .devcontainer/install-tools.sh
+
+      - name: Run unit tests
+        run: make test
 
       - name: Run security scan
         env:
           FAIL_ON: critical
         run: bash bin/scan.sh . out
+
+      - name: Run integration test
+        if: always()
+        run: make test-integration
 
       - name: Publish report to job summary
         if: always()
