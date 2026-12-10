@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -38,11 +39,13 @@ def normalize_severity(value: str) -> str:
 
 def load_json(path: str):
     if not os.path.exists(path):
+        print(f"warning: {path} not found; skipping", file=sys.stderr)
         return None
     try:
         with open(path, encoding="utf-8") as handle:
             return json.load(handle)
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError) as error:
+        print(f"warning: could not read {path}: {error}; skipping", file=sys.stderr)
         return None
 
 
@@ -239,6 +242,12 @@ def main() -> None:
     parser.add_argument("--target", default=".", help="scanned target for the report header")
     parser.add_argument("--client", default="", help="client name for the report title")
     parser.add_argument("--top", type=int, default=5, help="number of priority findings")
+    parser.add_argument(
+        "--fail-on",
+        choices=["none", *SEVERITIES],
+        default="none",
+        help="exit non-zero if any finding is at or above this severity",
+    )
     args = parser.parse_args()
 
     findings = (
@@ -255,6 +264,16 @@ def main() -> None:
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write(report)
     print(f"wrote {report_path} ({len(findings)} findings)")
+
+    if args.fail_on != "none":
+        threshold = SEV_RANK[args.fail_on]
+        blocking = [finding for finding in findings if SEV_RANK[finding.severity] <= threshold]
+        if blocking:
+            print(
+                f"FAIL: {len(blocking)} finding(s) at or above {args.fail_on}",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

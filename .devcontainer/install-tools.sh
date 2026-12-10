@@ -14,12 +14,17 @@ case "$ARCH" in
 esac
 
 latest_tag() {
-  curl -fsSL "https://api.github.com/repos/$1/releases/latest" \
+  local auth=()
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+  fi
+  curl -fsSL "${auth[@]+"${auth[@]}"}" "https://api.github.com/repos/$1/releases/latest" \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
 }
 
 echo "[*] semgrep"
 python3 -m pip install --user --quiet semgrep
+export PATH="$HOME/.local/bin:$PATH"
 grep -q '.local/bin' "$HOME/.bashrc" 2>/dev/null || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
 
 echo "[*] trivy"
