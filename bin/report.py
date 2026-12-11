@@ -191,16 +191,6 @@ def _git_remote(root: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
-def _file_in_head(root: str, path: str) -> bool:
-    if not root or not path:
-        return False
-    result = subprocess.run(
-        ["git", "-C", root, "cat-file", "-e", f"HEAD:{path}"],
-        capture_output=True,
-    )
-    return result.returncode == 0
-
-
 def load_gitleaks(path: str, target_root: str = "") -> list[Finding]:
     data = load_json(path)
     findings: list[Finding] = []
@@ -211,9 +201,9 @@ def load_gitleaks(path: str, target_root: str = "") -> list[Finding]:
     head = _git_head(target_root)
     for item in data:
         commit = item.get("Commit", "")
-        present = True
-        if commit and head and commit != head:
-            present = _file_in_head(target_root, item.get("File", ""))
+        # A finding from an older commit is history-only; the secret may have
+        # been removed from HEAD even when the file still exists.
+        present = not commit or not head or commit == head
         findings.append(
             Finding(
                 tool="gitleaks",
