@@ -3,3 +3,4 @@ out-batch/
 .venv/
 __pycache__/
 *.pyc
+eval/
