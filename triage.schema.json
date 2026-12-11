@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/triage.schema.json",
+  "title": "triage.json",
+  "type": "object",
+  "required": ["schema_version", "metadata", "findings"],
+  "properties": {
+    "schema_version": { "const": "1.1" },
+    "metadata": {
+      "type": "object",
+      "required": ["target_repo", "scan_date", "labeled_by"],
+      "properties": {
+        "target_repo": { "type": "string" },
+        "repo_url": { "type": "string" },
+        "repo_visibility": { "enum": ["public", "private", "unknown"] },
+        "repo_commit": { "type": "string" },
+        "scan_id": { "type": "string" },
+        "scan_date": { "type": "string" },
+        "tool_versions": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "labeled_by": { "enum": ["manual", "llm", "hybrid"] },
+        "labeler": { "type": "string" },
+        "labeled_at": { "type": "string" },
+        "model_name": { "type": ["string", "null"] },
+        "model_version": { "type": ["string", "null"] },
+        "prompt_hash": { "type": ["string", "null"] },
+        "temperature": { "type": ["number", "null"] },
+        "seed": { "type": ["integer", "null"] }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "finding_id",
+          "tool",
+          "rule_id",
+          "rule",
+          "severity",
+          "location",
+          "context",
+          "present_in_head",
+          "commit",
+          "commit_date",
+          "masked_value",
+          "masked_snippet",
+          "verdict",
+          "confidence",
+          "reason",
+          "evidence",
+          "business_impact",
+          "suggested_action",
+          "status",
+          "reportable"
+        ],
+        "properties": {
+          "finding_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+          "tool": { "type": "string" },
+          "rule_id": { "type": "string" },
+          "rule": { "type": "string" },
+          "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+          "location": { "type": "string" },
+          "context": { "type": "string" },
+          "present_in_head": { "type": "boolean" },
+          "commit": { "type": "string" },
+          "commit_date": { "type": "string" },
+          "masked_value": { "type": "string" },
+          "masked_snippet": { "type": "string" },
+          "verdict": {
+            "enum": ["likely_real", "false_positive", "needs_human", "accepted_risk", null]
+          },
+          "confidence": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "reason": { "type": "string" },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "business_impact": { "type": "string" },
+          "suggested_action": { "type": "string" },
+          "severity_override": {
+            "enum": ["critical", "high", "medium", "low", "info", null]
+          },
+          "severity_rationale": { "type": "string" },
+          "status": {
+            "enum": [
+              "open",
+              "fixed",
+              "retest_passed",
+              "retest_failed",
+              "accepted_risk",
+              "closed",
+              null
+            ]
+          },
+          "reportable": { "type": "boolean" },
+          "duplicate_of": { "type": ["string", "null"] },
+          "reviewed_at": { "type": ["string", "null"] },
+          "reviewer": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

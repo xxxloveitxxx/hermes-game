@@ -91,6 +91,15 @@ make test              # unit tests; no external tools needed
 make test-integration  # full scan of a temp repo containing a fake secret
 ```
 
+## Triage workflow
+
+1. Scan: `make scan` writes `out/report.md` and `out/report.json`.
+2. Create labels: `python3 bin/init_triage.py out/report.json <repo>` writes `eval/<repo>/triage.json`.
+3. Fill verdicts using [`docs/triage-checklist.md`](docs/triage-checklist.md).
+4. Validate: `python3 bin/validate_triage.py eval/<repo>/triage.json`.
+
+`report.json` contains pipeline facts only. `triage.json` adds judgment. Labels live in `eval/` so they are version-controlled. The schema is in [`triage.schema.json`](triage.schema.json). Never put raw secrets in either file.
+
 ## Triage and `.scanignore`
 
 Every finding is labeled by path context: `unknown`, `likely_test`,

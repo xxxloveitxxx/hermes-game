@@ -373,6 +373,32 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("tests/test_api.py:1", text)
             self.assertIn("classified as test/vendor/docs or suppressed", text)
 
+    def test_report_json_masks_secrets_and_has_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            secret = "AKIAIOSFODNN7EXAMPLE"
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Generic API Key",
+                "RuleID": "generic-api-key",
+                "File": "src/config.py",
+                "StartLine": 10,
+                "Secret": secret,
+                "Match": f'aws_key = "{secret}"',
+                "Commit": "abc123",
+                "Date": "2026-01-01T00:00:00Z",
+            }])
+            result = self.run_report(outdir)
+            self.assertEqual(result.returncode, 0)
+            raw = (outdir / "report.json").read_text(encoding="utf-8")
+            self.assertNotIn(secret, raw)
+            data = json.loads(raw)
+            self.assertEqual(data["schema_version"], "1.1")
+            self.assertEqual(len(data["findings"]), 1)
+            item = data["findings"][0]
+            self.assertTrue(item["finding_id"].startswith("sha256:"))
+            self.assertTrue(item["masked_value"].startswith("AKIA"))
+            self.assertIn("***", item["masked_snippet"])
+
     def test_invalid_json_warns_and_continues(self):
         with tempfile.TemporaryDirectory() as tmp:
             outdir = Path(tmp)

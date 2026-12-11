@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from classifier import classify_path
+from masking import compute_finding_id, mask_snippet, mask_value
 from scanignore import (
     check_suppression,
     load_scanignore,
@@ -49,6 +51,12 @@ class Finding:
     remediation: str = ""
     reference: str = ""
     context: str = "unknown"
+    rule_id: str = ""
+    snippet: str = ""
+    secret: str = ""
+    commit: str = ""
+    commit_date: str = ""
+    present_in_head: bool = True
 
 
 def normalize_severity(value: str) -> str:
@@ -86,15 +94,18 @@ def load_semgrep(path: str) -> list[Finding]:
         metadata = extra.get("metadata", {})
         references = metadata.get("references") or []
         start = result.get("start", {})
+        check_id = result.get("check_id") or "semgrep rule"
         findings.append(
             Finding(
                 tool="semgrep",
-                title=(result.get("check_id") or "semgrep rule").split(".")[-1],
+                title=check_id.split(".")[-1],
                 severity=normalize_severity(extra.get("severity")),
                 location=f'{result.get("path", "")}:{start.get("line", "")}',
                 description=(extra.get("message") or "").strip(),
                 remediation=(metadata.get("fix") or "Review the rule guidance and apply a code fix.").strip(),
                 reference=references[0] if references else "",
+                rule_id=check_id,
+                snippet=(extra.get("lines") or "").strip(),
             )
         )
     return findings
@@ -119,6 +130,7 @@ def load_trivy(path: str) -> list[Finding]:
                     description=(vuln.get("Title") or vuln.get("Description") or "").strip()[:400],
                     remediation=f"Upgrade {package} to {fixed}." if fixed else "No fixed version listed; mitigate or replace the package.",
                     reference=vuln.get("PrimaryURL", ""),
+                    rule_id=vuln.get("VulnerabilityID", ""),
                 )
             )
         for secret in result.get("Secrets") or []:
@@ -130,6 +142,9 @@ def load_trivy(path: str) -> list[Finding]:
                     location=f'{target}:{secret.get("StartLine", "")}',
                     description="Hardcoded secret detected.",
                     remediation="Rotate the credential and move it to a secrets manager.",
+                    rule_id=secret.get("RuleID", ""),
+                    snippet=secret.get("Match", ""),
+                    secret=secret.get("Match", ""),
                 )
             )
         for misconfig in result.get("Misconfigurations") or []:
@@ -144,19 +159,61 @@ def load_trivy(path: str) -> list[Finding]:
                     description=(misconfig.get("Description") or "").strip()[:400],
                     remediation=(misconfig.get("Resolution") or "").strip(),
                     reference=references[0] if references else "",
+                    rule_id=misconfig.get("ID", ""),
+                    snippet="\n".join(
+                        str(line.get("Content", ""))
+                        for line in ((cause.get("Code") or {}).get("Lines") or [])
+                    ),
                 )
             )
     return findings
 
 
-def load_gitleaks(path: str) -> list[Finding]:
+def _git_head(root: str) -> str:
+    if not root:
+        return ""
+    result = subprocess.run(
+        ["git", "-C", root, "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _git_remote(root: str) -> str:
+    if not root:
+        return ""
+    result = subprocess.run(
+        ["git", "-C", root, "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _file_in_head(root: str, path: str) -> bool:
+    if not root or not path:
+        return False
+    result = subprocess.run(
+        ["git", "-C", root, "cat-file", "-e", f"HEAD:{path}"],
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
+def load_gitleaks(path: str, target_root: str = "") -> list[Finding]:
     data = load_json(path)
     findings: list[Finding] = []
     if isinstance(data, dict):
         data = data.get("findings", [])
     if not isinstance(data, list):
         return findings
+    head = _git_head(target_root)
     for item in data:
+        commit = item.get("Commit", "")
+        present = True
+        if commit and head and commit != head:
+            present = _file_in_head(target_root, item.get("File", ""))
         findings.append(
             Finding(
                 tool="gitleaks",
@@ -165,6 +222,12 @@ def load_gitleaks(path: str) -> list[Finding]:
                 location=f'{item.get("File", "")}:{item.get("StartLine", "")}',
                 description="Credential committed to the repository.",
                 remediation="Rotate the credential, purge it from git history, and add a pre-commit hook.",
+                rule_id=item.get("RuleID", ""),
+                snippet=item.get("Match", ""),
+                secret=item.get("Secret", ""),
+                commit=commit,
+                commit_date=item.get("Date", ""),
+                present_in_head=present,
             )
         )
     return findings
@@ -233,6 +296,86 @@ def sort_key(finding: Finding) -> tuple:
     context = finding.context.split(":", 1)[0]
     context_priority = 6 if context == "suppressed" else CONTEXT_PRIORITY.get(context, 0)
     return (SEV_RANK[finding.severity], context_priority, finding.tool, finding.title)
+
+
+def _split_location(location: str) -> tuple[str, int]:
+    match = re.match(r"^(.*?):(\d+)$", location or "")
+    if match:
+        return match.group(1), int(match.group(2))
+    return (location or ""), 0
+
+
+def _parse_versions(text: str) -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            versions[key.strip()] = value.strip()
+    return versions
+
+
+def build_report_json(
+    findings: list[Finding],
+    target: str,
+    repo_root: str,
+    versions_text: str,
+    scan_id: str,
+) -> dict:
+    head = _git_head(repo_root)
+    metadata = {
+        "schema_version": "1.1",
+        "target_repo": target,
+        "repo_url": _git_remote(repo_root),
+        "repo_visibility": os.environ.get("REPO_VISIBILITY", "unknown"),
+        "repo_commit": head or "unknown",
+        "scan_id": scan_id,
+        "scan_date": scan_id[:10],
+        "tool_versions": _parse_versions(versions_text),
+    }
+    items: list[dict] = []
+    seen: dict[tuple[str, str, str, int], int] = {}
+    root_prefix = (repo_root.rstrip("/") + "/") if repo_root else ""
+    for finding in findings:
+        path, line = _split_location(finding.location)
+        path = path.replace("\\", "/")
+        if root_prefix and path.startswith(root_prefix):
+            path = path[len(root_prefix):]
+        masked_value = mask_value(finding.secret)
+        masked_snippet = mask_snippet(finding.snippet, finding.secret) or "No snippet available"
+        base = (finding.tool, finding.rule_id or finding.title, path, line)
+        ordinal = seen.get(base, 0)
+        seen[base] = ordinal + 1
+        finding_id = compute_finding_id(
+            finding.tool,
+            finding.title,
+            finding.rule_id,
+            path,
+            line,
+            masked_value,
+            ordinal,
+        )
+        items.append({
+            "finding_id": finding_id,
+            "tool": finding.tool,
+            "rule_id": finding.rule_id,
+            "rule": finding.title,
+            "severity": finding.severity,
+            "location": f"{path}:{line}",
+            "context": finding.context,
+            "present_in_head": finding.present_in_head,
+            "commit": finding.commit or head or "unknown",
+            "commit_date": finding.commit_date or (scan_id[:10] if head else "unknown"),
+            "masked_value": masked_value,
+            "masked_snippet": masked_snippet,
+        })
+
+    def item_key(item: dict) -> tuple:
+        context = item["context"].split(":", 1)[0]
+        context_rank = 6 if context == "suppressed" else CONTEXT_PRIORITY.get(context, 0)
+        return (context_rank, SEV_RANK.get(item["severity"], 99), item["tool"], item["rule"])
+
+    items.sort(key=item_key)
+    return {"schema_version": "1.1", "metadata": metadata, "findings": items}
 
 
 def read_versions(path: str) -> str:
@@ -391,7 +534,10 @@ def main() -> None:
     findings = (
         load_semgrep(os.path.join(args.out, "semgrep.json"))
         + load_trivy(os.path.join(args.out, "trivy.json"))
-        + load_gitleaks(os.path.join(args.out, "gitleaks.json"))
+        + load_gitleaks(
+            os.path.join(args.out, "gitleaks.json"),
+            target_root=args.strip_prefix or args.scan_root,
+        )
     )
     findings = strip_prefix(findings, args.strip_prefix)
     findings = dedupe(findings)
@@ -400,6 +546,18 @@ def main() -> None:
     write_suppressed(suppressed, args.out)
 
     versions = read_versions(os.path.join(args.out, "versions.txt"))
+    scan_id = datetime.now(timezone.utc).isoformat()
+    report_json = build_report_json(
+        findings,
+        args.target,
+        args.strip_prefix or args.scan_root,
+        versions,
+        scan_id,
+    )
+    report_json_path = os.path.join(args.out, "report.json")
+    with open(report_json_path, "w", encoding="utf-8") as handle:
+        json.dump(report_json, handle, indent=2)
+    print(f"wrote {report_json_path} ({len(report_json['findings'])} findings)")
     report = render(findings, args.target, args.client, args.top, versions, free=args.free)
     report_path = os.path.join(args.out, "report.md")
     with open(report_path, "w", encoding="utf-8") as handle:
