@@ -27,5 +27,9 @@ REPORT_FILE=$(find "$TMP/out" -name report.md -print -quit)
 [ -n "$REPORT_FILE" ]
 grep -q "gitleaks" "$REPORT_FILE"
 grep -qE '\| OK \| [0-9]+ \| [1-9][0-9]* \|' "$TMP/out/summary.md"
+if grep -q '/tmp/' "$REPORT_FILE"; then
+  echo "report leaks temporary clone path"
+  exit 1
+fi
 
 echo "integration ok"

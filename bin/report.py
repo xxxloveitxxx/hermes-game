@@ -173,6 +173,16 @@ def dedupe(findings: list[Finding]) -> list[Finding]:
     return list(merged.values())
 
 
+def strip_prefix(findings: list[Finding], prefix: str) -> list[Finding]:
+    if not prefix:
+        return findings
+    prefix = prefix.rstrip("/") + "/"
+    for finding in findings:
+        if finding.location.startswith(prefix):
+            finding.location = finding.location[len(prefix):]
+    return findings
+
+
 def read_versions(path: str) -> str:
     if not os.path.exists(path):
         return ""
@@ -272,6 +282,11 @@ def main() -> None:
     parser.add_argument("--client", default="", help="client name for the report title")
     parser.add_argument("--top", type=int, default=5, help="number of priority findings")
     parser.add_argument(
+        "--strip-prefix",
+        default="",
+        help="remove this path prefix from finding locations",
+    )
+    parser.add_argument(
         "--free",
         "--preview",
         action="store_true",
@@ -290,6 +305,7 @@ def main() -> None:
         + load_trivy(os.path.join(args.out, "trivy.json"))
         + load_gitleaks(os.path.join(args.out, "gitleaks.json"))
     )
+    findings = strip_prefix(findings, args.strip_prefix)
     findings = dedupe(findings)
     findings.sort(key=lambda item: (SEV_RANK[item.severity], item.tool, item.title))
 

@@ -266,6 +266,20 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("more finding(s) are not shown", text)
             self.assertIn("comprehensive paid engagement", text)
 
+    def test_strip_prefix_normalizes_and_dedupes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            write_json(outdir / "gitleaks.json", [
+                {"Description": "AWS Access Key", "File": f"{tmp}/secrets.txt", "StartLine": 1},
+                {"Description": "AWS Access Key", "File": "secrets.txt", "StartLine": 1},
+            ])
+            result = self.run_report(outdir, "--strip-prefix", tmp)
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("`secrets.txt:1`", text)
+            self.assertNotIn(tmp, text)
+            self.assertEqual(text.count("\n### "), 1)
+
     def test_invalid_json_warns_and_continues(self):
         with tempfile.TemporaryDirectory() as tmp:
             outdir = Path(tmp)
