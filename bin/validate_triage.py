@@ -73,6 +73,14 @@ def contains_secret(text: str) -> bool:
     for token in HIGH_ENTROPY_RE.findall(text):
         if "***" in token or "…" in token or token.startswith("sha256:"):
             continue
+        if token.startswith(("http://", "https://", "actions/", "github.com/")):
+            continue
+        if token.startswith(".") and "/" in token:
+            continue
+        if "/" in token and token.endswith(
+            (".yml", ".yaml", ".json", ".py", ".js", ".ts", ".md", ".txt", ".env", ".toml", ".lock")
+        ):
+            continue
         if shannon_entropy(token) >= 4.0:
             return True
     return False

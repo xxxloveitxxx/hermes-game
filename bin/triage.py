@@ -21,7 +21,8 @@ from typing import Any
 
 SCHEMA_VERSION = "1.1"
 DEFAULT_NIM_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
-DEFAULT_MODEL = "nvidia/llama-3.1-nemotron-70b-instruct"
+# nvidia/llama-3.1-nemotron-70b-instruct reached end of life on 2026-11-15.
+DEFAULT_MODEL = "nvidia/nemotron-3.5-bolt-e4b"
 VALID_VERDICTS = {"likely_real", "false_positive", "needs_human", "accepted_risk"}
 VALID_SEVERITIES = {"critical", "high", "medium", "low", "info"}
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
@@ -58,12 +59,15 @@ TRIAGE RULES:
 - likely_real: a live credential or an exploitable issue.
 - false_positive: scanner noise such as a test fixture, placeholder, documentation/demo example, or a public anon key.
 - accepted_risk: real, but the client has explicitly accepted it (requires sign-off).
-- needs_human: the facts are insufficient or ambiguous. Use this whenever the masked value or snippet is redacted and the location/context does not settle it.
-- A redacted value alone is not proof that a secret is live.
-- If secret_type is jwt, use jwt_role: service_role is critical; anon is public by design; authenticated is a user session; unknown requires human review.
-- secret_type private_key, google_oauth_client_secret, huggingface_token, or groq_api_key: treat as a live credential unless the location/context is clearly a fixture.
-- secret_type google_api_key (AIza/Firebase): public by design; use needs_human unless restrictions are known.
-- secret_type none: judge the code or dependency finding from the rule and snippet.
+- Redaction is intentional. Do not choose needs_human solely because masked_value or masked_snippet contains *** or REDACTED.
+- A redacted value alone is not proof, but secret_type + value_prefix + value_length + location can be.
+- Credentials: if secret_type is in the credential set and the location is a config/secrets file or the rule is a credential rule, choose likely_real unless the context is clearly a test fixture, placeholder, docs/demo, or public anon key.
+- A known provider prefix (gsk_, hf_, GOCSPX-, AKIA, ghp_, sk_live_, AIza) plus a plausible value_length is strong evidence of a live credential.
+- jwt: service_role is critical; anon is public by design; authenticated is a user session; unknown requires human review.
+- google_api_key (AIza/Firebase) is public by design; use needs_human unless restrictions are known.
+- Code issues (secret_type none): use the rule and masked_snippet. If the snippet shows the vulnerable pattern, choose likely_real.
+- needs_human: use only when the facts conflict or the snippet is unavailable/uninformative.
+- false_positive: test fixtures, placeholders, docs/demo, public anon keys, or scanner noise.
 
 CONFIDENCE:
 A float from 0.0 to 1.0. Use 0.0 if unsure.
@@ -87,6 +91,7 @@ def _request_nim(
     api_url: str,
     timeout: int,
     json_mode: bool,
+    max_tokens: int,
 ) -> str:
     payload: dict[str, Any] = {
         "model": model,
@@ -103,7 +108,7 @@ def _request_nim(
         ],
         "temperature": 0.0,
         "seed": 42,
-        "max_tokens": 1024,
+        "max_tokens": max_tokens,
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
@@ -120,11 +125,21 @@ def _request_nim(
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         result = json.loads(response.read().decode("utf-8"))
-    return result["choices"][0]["message"]["content"]
+    message = result["choices"][0]["message"]
+    content = message.get("content")
+    if content is None:
+        content = message.get("reasoning_content") or ""
+    if isinstance(content, list):
+        content = "".join(
+            block.get("text", "") for block in content if isinstance(block, dict)
+        )
+    return content
 
 
 def _parse_json_content(content: str) -> dict[str, Any]:
-    text = content.strip()
+    text = (content or "").strip()
+    if not text:
+        raise ValueError("empty model response")
     if text.startswith("```"):
         text = text.split("\n", 1)[1] if "\n" in text else text
         if text.endswith("```"):
@@ -142,18 +157,29 @@ def call_nim_api(
     model: str,
     api_url: str,
     timeout: int,
+    max_tokens: int,
 ) -> dict[str, Any]:
     last_error: Exception | None = None
     for attempt in range(3):
         try:
-            content = _request_nim(prompt, api_key, model, api_url, timeout, json_mode=True)
+            content = _request_nim(
+                prompt, api_key, model, api_url, timeout, json_mode=True, max_tokens=max_tokens
+            )
             return _parse_json_content(content)
         except urllib.error.HTTPError as error:
             body = error.read().decode("utf-8", errors="replace")
-            if error.code == 400:
+            if error.code in (400, 422):
                 # Some NIM models reject response_format; retry in plain JSON mode.
                 try:
-                    content = _request_nim(prompt, api_key, model, api_url, timeout, json_mode=False)
+                    content = _request_nim(
+                        prompt,
+                        api_key,
+                        model,
+                        api_url,
+                        timeout,
+                        json_mode=False,
+                        max_tokens=max_tokens,
+                    )
                     return _parse_json_content(content)
                 except Exception as fallback_error:
                     last_error = fallback_error
@@ -237,6 +263,7 @@ def triage_finding(
     model: str,
     api_url: str,
     timeout: int,
+    max_tokens: int,
 ) -> dict[str, Any]:
     prompt = build_prompt(finding)
     prompt_hash = compute_prompt_hash(prompt)
@@ -262,7 +289,7 @@ def triage_finding(
     if not api_key:
         raise ValueError("NVIDIA_API_KEY or NIM_API_KEY is not set")
 
-    response = call_nim_api(prompt, api_key, model, api_url, timeout)
+    response = call_nim_api(prompt, api_key, model, api_url, timeout, max_tokens)
     return _judgment(finding, response, prompt_hash, datetime.now(timezone.utc).isoformat(), "llm")
 
 
@@ -293,6 +320,7 @@ def main() -> None:
     parser.add_argument("--model", default=DEFAULT_MODEL, help="NIM model name")
     parser.add_argument("--api-url", default=os.environ.get("NIM_API_URL", DEFAULT_NIM_API_URL))
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--limit", type=int, default=0, help="process at most N findings")
     parser.add_argument("--output", default=None, help="output path (default: triage.llm.json)")
     args = parser.parse_args()
@@ -323,7 +351,15 @@ def main() -> None:
         prompt_hash = compute_prompt_hash(prompt)
         print(f"[{index}/{len(selected)}] {finding['finding_id'][:16]}...")
         try:
-            judgment = triage_finding(finding, api_key, args.dry_run, args.model, args.api_url, args.timeout)
+            judgment = triage_finding(
+                finding,
+                api_key,
+                args.dry_run,
+                args.model,
+                args.api_url,
+                args.timeout,
+                args.max_tokens,
+            )
         except Exception as error:
             print(f"  ERROR: {error}", file=sys.stderr)
             judgment = _error_judgment(finding, error, prompt_hash)

@@ -127,6 +127,19 @@ class ValidateTriageTests(unittest.TestCase):
             errors = validate_triage(str(path))
             self.assertTrue(any("secret" in error.lower() for error in errors))
 
+    def test_ignores_paths_and_action_refs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            item = finding()
+            item["suggested_action"] = (
+                "Review .github/workflows/run_agents.yml and pin actions/checkout@v4."
+            )
+            path = self.write(tmp, {
+                "schema_version": "1.1",
+                "metadata": {},
+                "findings": [item],
+            })
+            self.assertEqual(validate_triage(str(path)), [])
+
     def test_rejects_bad_confidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             item = finding()

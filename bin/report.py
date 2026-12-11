@@ -244,34 +244,58 @@ SECRET_PATTERNS = (
 )
 
 
-def _source_line(repo_root: str, path: str, line: int, commit: str, head: str) -> str:
-    if not repo_root or not path or line <= 0:
-        return ""
+def _source_lines(repo_root: str, path: str, commit: str, head: str) -> list[str]:
+    if not repo_root or not path:
+        return []
 
-    def current() -> str:
+    def current() -> list[str]:
         try:
             with open(os.path.join(repo_root, path), encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
+                return [line.rstrip("\n") for line in handle.readlines()]
         except OSError:
-            return ""
-        return lines[line - 1].rstrip("\n") if line <= len(lines) else ""
+            return []
 
-    def historical() -> str:
+    def historical() -> list[str]:
         if not commit or commit == "unknown":
-            return ""
+            return []
         result = subprocess.run(
             ["git", "-C", repo_root, "show", f"{commit}:{path}"],
             capture_output=True,
             text=True,
         )
-        if result.returncode != 0:
-            return ""
-        lines = result.stdout.splitlines()
-        return lines[line - 1] if line <= len(lines) else ""
+        return result.stdout.splitlines() if result.returncode == 0 else []
 
     if commit and head and commit != head:
         return historical() or current()
     return current() or historical()
+
+
+def _source_line(repo_root: str, path: str, line: int, commit: str, head: str) -> str:
+    lines = _source_lines(repo_root, path, commit, head)
+    return lines[line - 1] if 0 < line <= len(lines) else ""
+
+
+def _source_window(
+    repo_root: str, path: str, line: int, commit: str, head: str, max_lines: int = 5
+) -> str:
+    lines = _source_lines(repo_root, path, commit, head)
+    if not lines or line <= 0 or line > len(lines):
+        return ""
+    target = lines[line - 1]
+    stripped = target.strip()
+    if not stripped.endswith(("|", ">")):
+        return target
+    base_indent = len(target) - len(target.lstrip())
+    block = [target]
+    for next_line in lines[line : line + max_lines]:
+        if not next_line.strip():
+            block.append(next_line)
+            continue
+        indent = len(next_line) - len(next_line.lstrip())
+        if indent <= base_indent:
+            break
+        block.append(next_line)
+    return "\n".join(block)
 
 
 def _extract_secret_candidate(line: str, secret: str) -> str:
@@ -354,15 +378,51 @@ def _mask_source_line(line: str, candidate: str) -> str:
     return mask_snippet(re.sub(r'(["\'])([^"\']*)\1', r"\1***\2", text))
 
 
-def _enriched_snippet(finding: Finding, source_line: str, candidate: str) -> str:
+def _mask_code_snippet(text: str) -> str:
+    text = text or ""
+    for pattern in SECRET_PATTERNS:
+        text = re.sub(pattern, "***", text)
+
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith(
+            (
+                "github.",
+                "secrets.",
+                "env.",
+                "steps.",
+                "inputs.",
+                "matrix.",
+                "needs.",
+                "jobs.",
+                "actions/",
+                "docker://",
+                "https://",
+                "http://",
+            )
+        ):
+            return token
+        return "***" if shannon_entropy(token) >= 4.0 else token
+
+    return re.sub(r"[A-Za-z0-9_\-+/=.]{20,}", replace, text)[:500]
+
+
+def _enriched_snippet(
+    finding: Finding, source_line: str, source_window: str, candidate: str
+) -> str:
     snippet = (finding.snippet or "").strip()
     if snippet and "REDACTED" not in snippet and "requires login" not in snippet.lower():
-        text = mask_snippet(snippet, finding.secret)
-    elif source_line:
-        if finding.tool == "semgrep" and finding.secret_type == "none":
-            text = mask_snippet(source_line)
-        else:
-            text = _mask_source_line(source_line, candidate)
+        text = (
+            _mask_code_snippet(snippet)
+            if finding.secret_type == "none"
+            else _mask_source_line(snippet, candidate)
+        )
+    elif source_window:
+        text = (
+            _mask_code_snippet(source_window)
+            if finding.secret_type == "none"
+            else _mask_source_line(source_window, candidate)
+        )
     else:
         text = ""
     return text[:500] or "Snippet unavailable or fully redacted by scanner."
@@ -482,9 +542,14 @@ def build_report_json(
         finding.secret_type = _derive_secret_type(
             finding.rule_id or finding.title, candidate, source_line
         )
+        source_window = (
+            _source_window(repo_root, path, line, finding.commit, head)
+            if finding.tool == "semgrep" and finding.secret_type == "none"
+            else source_line
+        )
         finding.jwt_role = _derive_jwt_role(candidate) if finding.secret_type == "jwt" else "unknown"
         masked_value = mask_value(finding.secret)
-        masked_snippet = _enriched_snippet(finding, source_line, candidate)
+        masked_snippet = _enriched_snippet(finding, source_line, source_window, candidate)
         base = (finding.tool, finding.rule_id or finding.title, path, line)
         ordinal = seen.get(base, 0)
         seen[base] = ordinal + 1

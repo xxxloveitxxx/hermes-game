@@ -271,6 +271,37 @@ class EnrichmentTests(unittest.TestCase):
         self.assertNotIn("requires login", item["masked_snippet"])
         self.assertEqual(item["secret_type"], "none")
 
+    def test_semgrep_yaml_block_includes_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / "run.yml").write_text(
+                "jobs:\n"
+                "  test:\n"
+                "    steps:\n"
+                "      - run: |\n"
+                '          echo "${{ github.event.issue.title }}"\n',
+                encoding="utf-8",
+            )
+            write_json(outdir / "semgrep.json", {"results": [{
+                "check_id": "yaml.github-actions.security.run-shell-injection.run-shell-injection",
+                "path": "run.yml",
+                "start": {"line": 4},
+                "extra": {
+                    "severity": "ERROR",
+                    "message": "shell injection",
+                    "metadata": {},
+                    "lines": "requires login",
+                },
+            }]})
+            result = self.run_report(outdir, "--scan-root", tmp)
+            self.assertEqual(result.returncode, 0)
+            data = json.loads((outdir / "report.json").read_text(encoding="utf-8"))
+            item = data["findings"][0]
+        self.assertIn("run: |", item["masked_snippet"])
+        self.assertIn("github.event.issue.title", item["masked_snippet"])
+        self.assertNotIn("requires login", item["masked_snippet"])
+        self.assertEqual(item["secret_type"], "none")
+
     def test_jwt_role_anon(self):
         self.assertEqual(report._derive_jwt_role(self._jwt("anon")), "anon")
 
