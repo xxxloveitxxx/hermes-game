@@ -5,12 +5,27 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+# Make sibling modules importable when run as a script or loaded by tests.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from classifier import classify_path
+from scanignore import check_suppression, load_scanignore, write_suppressed
+
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 SEV_RANK = {severity: index for index, severity in enumerate(SEVERITIES)}
+CONTEXT_PRIORITY = {
+    "unknown": 0,
+    "likely_real": 1,
+    "needs_human": 2,
+    "likely_test": 3,
+    "likely_vendor": 4,
+    "likely_docs": 5,
+}
 
 FREE_NOTE = (
     "_This is a preliminary scan. The full finding list, business-impact "
@@ -28,6 +43,7 @@ class Finding:
     description: str = ""
     remediation: str = ""
     reference: str = ""
+    context: str = "unknown"
 
 
 def normalize_severity(value: str) -> str:
@@ -183,6 +199,32 @@ def strip_prefix(findings: list[Finding], prefix: str) -> list[Finding]:
     return findings
 
 
+def apply_context(findings: list[Finding], scan_root: str) -> list[dict]:
+    rules = load_scanignore(scan_root)
+    suppressed: list[dict] = []
+    for finding in findings:
+        filepath = re.sub(r":\d+$", "", finding.location)
+        finding.context = classify_path(filepath)
+        suppression = check_suppression(finding, rules)
+        if suppression:
+            finding.context = f"suppressed: {suppression['reason']}"
+            suppressed.append({
+                "location": finding.location,
+                "tool": finding.tool,
+                "finding": finding.title,
+                "reason": suppression["reason"],
+                "rule_source": suppression.get("rule_source", ""),
+                "classified_as": classify_path(filepath),
+            })
+    return suppressed
+
+
+def sort_key(finding: Finding) -> tuple:
+    context = finding.context.split(":", 1)[0]
+    context_priority = 6 if context == "suppressed" else CONTEXT_PRIORITY.get(context, 0)
+    return (SEV_RANK[finding.severity], context_priority, finding.tool, finding.title)
+
+
 def read_versions(path: str) -> str:
     if not os.path.exists(path):
         return ""
@@ -197,6 +239,7 @@ def _finding_lines(index: int, finding: Finding, include_fix: bool) -> list[str]
         f"- **Severity:** {finding.severity.capitalize()}",
         f"- **Tool:** {finding.tool}",
         f"- **Location:** `{finding.location}`",
+        f"- **Context:** {finding.context}",
     ]
     if finding.description:
         lines.append(f"- **What it is:** {finding.description}")
@@ -217,8 +260,11 @@ def render(
     free: bool = False,
 ) -> str:
     counts = {severity: 0 for severity in SEVERITIES}
+    context_counts: dict[str, int] = {}
     for finding in findings:
         counts[finding.severity] += 1
+        base_context = finding.context.split(":", 1)[0]
+        context_counts[base_context] = context_counts.get(base_context, 0) + 1
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     lines = [
@@ -237,25 +283,51 @@ def render(
         if counts[severity]:
             lines.append(f"| {severity.capitalize()} | {counts[severity]} |")
 
-    lines += ["", f"## Fix these {top_n} first", ""]
-    if findings:
-        lines += ["| # | Severity | Finding | Location | Tool |", "|---|---|---|---|---|"]
-        for index, finding in enumerate(findings[:top_n], start=1):
+    if context_counts:
+        lines += ["", "| Context | Count |", "|---|---|"]
+        for context in ["unknown", "likely_test", "likely_vendor", "likely_docs", "suppressed"]:
+            if context_counts.get(context):
+                lines.append(f"| {context} | {context_counts[context]} |")
+
+    priority = [finding for finding in findings if not finding.context.startswith("suppressed")]
+    if free:
+        priority = [finding for finding in priority if finding.context == "unknown"]
+    if priority:
+        lines += ["", f"## Fix these {min(top_n, len(priority))} first", ""]
+        lines += [
+            "| # | Severity | Context | Finding | Location | Tool |",
+            "|---|---|---|---|---|---|",
+        ]
+        for index, finding in enumerate(priority[:top_n], start=1):
             lines.append(
-                f"| {index} | {finding.severity.capitalize()} | {finding.title} "
-                f"| `{finding.location}` | {finding.tool} |"
+                f"| {index} | {finding.severity.capitalize()} | {finding.context} "
+                f"| {finding.title} | `{finding.location}` | {finding.tool} |"
             )
     else:
-        lines.append("No findings were produced. Confirm the target was scanned.")
+        lines += ["", "## Findings", ""]
+        if free and findings:
+            lines.append("No unclassified findings were produced.")
+        else:
+            lines.append("No findings were produced. Confirm the target was scanned.")
 
     if free:
-        shown = findings[:top_n]
+        shown = priority[:top_n]
         lines += ["", "## Findings preview", ""]
-        for index, finding in enumerate(shown, start=1):
-            lines += _finding_lines(index, finding, include_fix=False)
-        hidden = len(findings) - len(shown)
+        if shown:
+            for index, finding in enumerate(shown, start=1):
+                lines += _finding_lines(index, finding, include_fix=False)
+        else:
+            lines += ["No unclassified findings were produced.", ""]
+        hidden = len(priority) - len(shown)
         if hidden > 0:
-            lines += [f"_{hidden} more finding(s) are not shown._", ""]
+            lines += [f"_{hidden} more unclassified finding(s) are not shown._", ""]
+        classified = len(findings) - len(priority)
+        if classified > 0:
+            lines += [
+                f"_{classified} finding(s) were classified as test/vendor/docs or "
+                "suppressed and are in the full report._",
+                "",
+            ]
         if findings:
             lines += [FREE_NOTE, ""]
     else:
@@ -281,6 +353,7 @@ def main() -> None:
     parser.add_argument("--target", default=".", help="scanned target for the report header")
     parser.add_argument("--client", default="", help="client name for the report title")
     parser.add_argument("--top", type=int, default=5, help="number of priority findings")
+    parser.add_argument("--scan-root", default=".", help="repo root containing .scanignore")
     parser.add_argument(
         "--strip-prefix",
         default="",
@@ -307,18 +380,25 @@ def main() -> None:
     )
     findings = strip_prefix(findings, args.strip_prefix)
     findings = dedupe(findings)
-    findings.sort(key=lambda item: (SEV_RANK[item.severity], item.tool, item.title))
+    suppressed = apply_context(findings, args.scan_root)
+    findings.sort(key=sort_key)
+    write_suppressed(suppressed, args.out)
 
     versions = read_versions(os.path.join(args.out, "versions.txt"))
     report = render(findings, args.target, args.client, args.top, versions, free=args.free)
     report_path = os.path.join(args.out, "report.md")
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write(report)
-    print(f"wrote {report_path} ({len(findings)} findings)")
+    print(f"wrote {report_path} ({len(findings)} findings, {len(suppressed)} suppressed)")
 
     if args.fail_on != "none":
         threshold = SEV_RANK[args.fail_on]
-        blocking = [finding for finding in findings if SEV_RANK[finding.severity] <= threshold]
+        blocking = [
+            finding
+            for finding in findings
+            if SEV_RANK[finding.severity] <= threshold
+            and not finding.context.startswith("suppressed")
+        ]
         if blocking:
             print(
                 f"FAIL: {len(blocking)} finding(s) at or above {args.fail_on}",

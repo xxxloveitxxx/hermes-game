@@ -104,6 +104,6 @@ fi
   echo "syft:     $(syft version 2>/dev/null | head -n1 || echo n/a)"
 } > "$OUT/versions.txt"
 
-ARGS=(--out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON" --strip-prefix "$TARGET_ABS")
+ARGS=(--out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON" --strip-prefix "$TARGET_ABS" --scan-root "$TARGET_ABS")
 [ "$FREE" = "1" ] && ARGS+=(--free)
 python3 "$SCRIPT_DIR/report.py" "${ARGS[@]}"

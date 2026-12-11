@@ -240,7 +240,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             text = (outdir / "report.md").read_text(encoding="utf-8")
             self.assertEqual(text.count("\n### "), 5)
-            self.assertIn("2 more finding(s) are not shown.", text)
+            self.assertIn("2 more unclassified finding(s) are not shown.", text)
             self.assertIn("comprehensive paid engagement", text)
             self.assertNotIn("- **Fix:**", text)
 
@@ -279,6 +279,55 @@ class CliTests(unittest.TestCase):
             self.assertIn("`secrets.txt:1`", text)
             self.assertNotIn(tmp, text)
             self.assertEqual(text.count("\n### "), 1)
+
+    def test_test_path_is_classified_not_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Generic API Key",
+                "File": "tests/integration/test_api.py",
+                "StartLine": 42,
+            }])
+            result = self.run_report(outdir, "--scan-root", tmp)
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("tests/integration/test_api.py:42", text)
+            self.assertIn("Context:** likely_test", text)
+            self.assertEqual(text.count("\n### "), 1)
+
+    def test_scanignore_logs_and_keeps_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / ".scanignore").write_text(json.dumps([
+                {"path": "src/config.py", "reason": "Intentional placeholder"}
+            ]), encoding="utf-8")
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Generic API Key",
+                "File": "src/config.py",
+                "StartLine": 10,
+            }])
+            result = self.run_report(outdir, "--scan-root", tmp)
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("Context:** suppressed: Intentional placeholder", text)
+            suppressed = json.loads((outdir / "suppressed.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(suppressed), 1)
+            self.assertEqual(suppressed[0]["reason"], "Intentional placeholder")
+            self.assertEqual(suppressed[0]["classified_as"], "unknown")
+
+    def test_free_preview_hides_classified_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            write_json(outdir / "gitleaks.json", [
+                {"Description": "Generic API Key", "File": "tests/test_api.py", "StartLine": 1},
+                {"Description": "Generic API Key", "File": "src/app.py", "StartLine": 2},
+            ])
+            result = self.run_report(outdir, "--scan-root", tmp, "--free")
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("src/app.py:2", text)
+            self.assertNotIn("tests/test_api.py:1", text)
+            self.assertIn("classified as test/vendor/docs or suppressed", text)
 
     def test_invalid_json_warns_and_continues(self):
         with tempfile.TemporaryDirectory() as tmp:

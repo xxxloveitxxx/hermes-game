@@ -91,6 +91,30 @@ make test              # unit tests; no external tools needed
 make test-integration  # full scan of a temp repo containing a fake secret
 ```
 
+## Triage and `.scanignore`
+
+Every finding is labeled by path context: `unknown`, `likely_test`,
+`likely_vendor`, `likely_docs`, or `suppressed: <reason>`. Classification never
+removes a finding; the full report always contains it.
+
+To suppress a finding explicitly, add a `.scanignore` to the scanned repo:
+
+```json
+[
+  {"path": "src/config.py", "reason": "Intentional placeholder, rotated weekly"},
+  {"path": "docs/*.md", "reason": "Documentation examples"},
+  {"tool": "gitleaks", "rule": "generic api key", "path": "testdata/", "reason": "Fake fixtures"}
+]
+```
+
+Rules match by `path` (exact, directory prefix, or glob), and optionally by
+`tool` and `rule` (case-insensitive substring of the finding title). A rule with
+no selector is ignored. Suppressed findings stay in `report.md` with their
+reason and are logged to `out/suppressed.json`.
+
+The free preview (`FREE=1`) shows only `unknown` findings and reports how many
+were classified or suppressed.
+
 ### Scan a list of remote repositories
 
 `bin/scan-list.sh` clones each repo in a list (full history, so secret scanning
