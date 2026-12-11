@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from classifier import classify_path
-from masking import compute_finding_id, mask_snippet, mask_value
+from masking import compute_finding_id, mask_snippet, mask_value, shannon_entropy
 from scanignore import (
     check_suppression,
     load_scanignore,
@@ -57,6 +58,10 @@ class Finding:
     commit: str = ""
     commit_date: str = ""
     present_in_head: bool = True
+    value_prefix: str = ""
+    value_length: int = 0
+    secret_type: str = "none"
+    jwt_role: str = "unknown"
 
 
 def normalize_severity(value: str) -> str:
@@ -225,6 +230,143 @@ def load_gitleaks(path: str, target_root: str = "") -> list[Finding]:
 
 SECRET_HINTS = ("secret", "key", "credential", "token", "password")
 
+SECRET_PATTERNS = (
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+    r"(?<![A-Za-z0-9_-])GOCSPX-[A-Za-z0-9_-]+",
+    r"(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{20,}",
+    r"(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{20,}",
+    r"(?<![A-Za-z0-9_-])sk_(?:live|test)_[A-Za-z0-9]{10,}",
+    r"(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}",
+    r"(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{36,}",
+    r"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{10,}",
+    r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z\-_]{35}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+)
+
+
+def _source_line(repo_root: str, path: str, line: int, commit: str, head: str) -> str:
+    if not repo_root or not path or line <= 0:
+        return ""
+
+    def current() -> str:
+        try:
+            with open(os.path.join(repo_root, path), encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()
+        except OSError:
+            return ""
+        return lines[line - 1].rstrip("\n") if line <= len(lines) else ""
+
+    def historical() -> str:
+        if not commit or commit == "unknown":
+            return ""
+        result = subprocess.run(
+            ["git", "-C", repo_root, "show", f"{commit}:{path}"],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            return ""
+        lines = result.stdout.splitlines()
+        return lines[line - 1] if line <= len(lines) else ""
+
+    if commit and head and commit != head:
+        return historical() or current()
+    return current() or historical()
+
+
+def _extract_secret_candidate(line: str, secret: str) -> str:
+    if secret and secret.upper() != "REDACTED":
+        return secret.strip()
+    if not line:
+        return ""
+    for pattern in SECRET_PATTERNS:
+        match = re.search(pattern, line)
+        if match:
+            return match.group(0)
+    match = re.search(r'[:=]\s*["\']?([^"\'\s,}]+)', line)
+    if match:
+        candidate = match.group(1).strip()
+        if candidate and candidate.upper() != "REDACTED":
+            return candidate
+    tokens = [
+        token
+        for token in re.findall(r"[A-Za-z0-9_\-+/=.]{16,}", line)
+        if shannon_entropy(token) >= 4.0
+    ]
+    return max(tokens, key=len) if tokens else ""
+
+
+def _derive_secret_type(rule: str, candidate: str, line: str) -> str:
+    if not candidate:
+        return "none"
+    rule_lower = (rule or "").lower()
+    line_lower = (line or "").lower()
+    if "jwt" in rule_lower or candidate.startswith("eyJ"):
+        return "jwt"
+    if "aws" in rule_lower or candidate.startswith("AKIA"):
+        return "aws_iam"
+    if "stripe" in rule_lower or candidate.startswith(("sk_live_", "sk_test_")):
+        return "stripe"
+    if "github" in rule_lower or candidate.startswith(("ghp_", "gho_", "ghu_", "ghs_", "ghr_")):
+        return "github_pat"
+    if "private key" in rule_lower or ("BEGIN" in candidate and "PRIVATE KEY" in candidate):
+        return "private_key"
+    if candidate.startswith("GOCSPX-") or "client_secret" in line_lower or "oauth" in rule_lower:
+        return "google_oauth_client_secret"
+    if "hugging face" in rule_lower or candidate.startswith("hf_"):
+        return "huggingface_token"
+    if candidate.startswith("gsk_") or "groq" in line_lower:
+        return "groq_api_key"
+    if candidate.startswith("AIza") or "firebase" in line_lower:
+        return "google_api_key"
+    return "generic_api_key"
+
+
+def _derive_jwt_role(candidate: str) -> str:
+    if not candidate or not candidate.startswith("eyJ"):
+        return "unknown"
+    try:
+        parts = candidate.split(".")
+        if len(parts) < 2:
+            return "unknown"
+        payload = parts[1] + "=" * ((4 - len(parts[1]) % 4) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload).decode("utf-8"))
+        role = str(data.get("role", "")).lower()
+        scope = str(data.get("scope", "")).lower()
+        if "service_role" in role or "service_role" in scope:
+            return "service_role"
+        if "anon" in role or "anon" in scope:
+            return "anon"
+        if "authenticated" in role or "user" in role:
+            return "authenticated"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _mask_source_line(line: str, candidate: str) -> str:
+    text = (line or "").strip()
+    if candidate:
+        text = text.replace(candidate, mask_value(candidate))
+    masked_assignment = re.sub(r"^(\s*[^:=\n]{1,80}[:=]\s*).+$", r"\1***", text)
+    if masked_assignment != text:
+        return mask_snippet(masked_assignment)
+    return mask_snippet(re.sub(r'(["\'])([^"\']*)\1', r"\1***\2", text))
+
+
+def _enriched_snippet(finding: Finding, source_line: str, candidate: str) -> str:
+    snippet = (finding.snippet or "").strip()
+    if snippet and "REDACTED" not in snippet and "requires login" not in snippet.lower():
+        text = mask_snippet(snippet, finding.secret)
+    elif source_line:
+        if finding.tool == "semgrep" and finding.secret_type == "none":
+            text = mask_snippet(source_line)
+        else:
+            text = _mask_source_line(source_line, candidate)
+    else:
+        text = ""
+    return text[:500] or "Snippet unavailable or fully redacted by scanner."
+
 
 def _looks_like_secret(finding: Finding) -> bool:
     title = finding.title.lower()
@@ -330,8 +472,19 @@ def build_report_json(
         path = path.replace("\\", "/")
         if root_prefix and path.startswith(root_prefix):
             path = path[len(root_prefix):]
+        secret_like = finding.tool == "gitleaks" or bool(finding.secret) or any(
+            hint in (finding.rule_id or finding.title).lower() for hint in SECRET_HINTS
+        )
+        source_line = _source_line(repo_root, path, line, finding.commit, head)
+        candidate = _extract_secret_candidate(source_line, finding.secret) if secret_like else ""
+        finding.value_prefix = candidate[:4] if candidate else ""
+        finding.value_length = len(candidate) if candidate else 0
+        finding.secret_type = _derive_secret_type(
+            finding.rule_id or finding.title, candidate, source_line
+        )
+        finding.jwt_role = _derive_jwt_role(candidate) if finding.secret_type == "jwt" else "unknown"
         masked_value = mask_value(finding.secret)
-        masked_snippet = mask_snippet(finding.snippet, finding.secret) or "No snippet available"
+        masked_snippet = _enriched_snippet(finding, source_line, candidate)
         base = (finding.tool, finding.rule_id or finding.title, path, line)
         ordinal = seen.get(base, 0)
         seen[base] = ordinal + 1
@@ -357,6 +510,10 @@ def build_report_json(
             "commit_date": finding.commit_date or (scan_id[:10] if head else "unknown"),
             "masked_value": masked_value,
             "masked_snippet": masked_snippet,
+            "value_prefix": finding.value_prefix,
+            "value_length": finding.value_length,
+            "secret_type": finding.secret_type,
+            "jwt_role": finding.jwt_role,
         })
 
     def item_key(item: dict) -> tuple:

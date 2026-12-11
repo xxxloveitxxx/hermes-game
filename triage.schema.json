@@ -69,6 +69,10 @@
           "commit_date": { "type": "string" },
           "masked_value": { "type": "string" },
           "masked_snippet": { "type": "string" },
+          "value_prefix": { "type": "string" },
+          "value_length": { "type": "integer", "minimum": 0 },
+          "secret_type": { "type": "string" },
+          "jwt_role": { "enum": ["anon", "service_role", "authenticated", "unknown"] },
           "verdict": {
             "enum": ["likely_real", "false_positive", "needs_human", "accepted_risk", null]
           },

@@ -1,4 +1,5 @@
 """Tests for bin/report.py and bin/scan-list.sh."""
+import base64
 import importlib.util
 import json
 import subprocess
@@ -177,6 +178,101 @@ class RenderTests(unittest.TestCase):
         self.assertIn("CVE-2099-0001 in pillow", text)
         self.assertIn("requirements.txt", text)
         self.assertIn("Upgrade pillow to 2.0.", text)
+
+
+class EnrichmentTests(unittest.TestCase):
+    def run_report(self, outdir, *args):
+        return subprocess.run(
+            [sys.executable, str(REPORT), "--out", str(outdir), "--target", "target", *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def _jwt(self, role):
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"role": role, "iss": "supabase"}).encode()
+        ).decode().rstrip("=")
+        return f"eyJhbGciOiJIUzI1NiJ9.{payload}.signature"
+
+    def test_gitleaks_jwt_role_and_source_snippet(self):
+        token = self._jwt("service_role")
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / "render.yaml").write_text(
+                f"SUPABASE_SERVICE_ROLE_KEY: {token}\n",
+                encoding="utf-8",
+            )
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Uncovered a JSON Web Token",
+                "RuleID": "jwt",
+                "File": "render.yaml",
+                "StartLine": 1,
+                "Secret": "REDACTED",
+                "Match": "REDACTED",
+            }])
+            result = self.run_report(outdir, "--scan-root", tmp)
+            self.assertEqual(result.returncode, 0)
+            data = json.loads((outdir / "report.json").read_text(encoding="utf-8"))
+            item = data["findings"][0]
+        self.assertEqual(item["secret_type"], "jwt")
+        self.assertEqual(item["jwt_role"], "service_role")
+        self.assertEqual(item["value_prefix"], "eyJh")
+        self.assertEqual(item["value_length"], len(token))
+        self.assertIn("SUPABASE_SERVICE_ROLE_KEY", item["masked_snippet"])
+        self.assertIn("***", item["masked_snippet"])
+        self.assertNotIn(token, item["masked_snippet"])
+
+    def test_gitleaks_generic_key_prefix_and_length(self):
+        key = "gsk_test_1234567890abcdef"
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / ".env").write_text(f"GROQ_API_KEY={key}\n", encoding="utf-8")
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Detected a Generic API Key",
+                "RuleID": "generic-api-key",
+                "File": ".env",
+                "StartLine": 1,
+                "Secret": "REDACTED",
+                "Match": "REDACTED",
+            }])
+            result = self.run_report(outdir, "--scan-root", tmp)
+            self.assertEqual(result.returncode, 0)
+            data = json.loads((outdir / "report.json").read_text(encoding="utf-8"))
+            item = data["findings"][0]
+        self.assertEqual(item["secret_type"], "groq_api_key")
+        self.assertEqual(item["value_prefix"], "gsk_")
+        self.assertEqual(item["value_length"], len(key))
+        self.assertIn("GROQ_API_KEY=***", item["masked_snippet"])
+        self.assertNotIn(key, item["masked_snippet"])
+
+    def test_semgrep_snippet_falls_back_to_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / "app.py").write_text(
+                'return redirect(f"/dashboard?user_id={user_id}")\n',
+                encoding="utf-8",
+            )
+            write_json(outdir / "semgrep.json", {"results": [{
+                "check_id": "python.flask.security.open-redirect",
+                "path": "app.py",
+                "start": {"line": 1},
+                "extra": {
+                    "severity": "ERROR",
+                    "message": "open redirect",
+                    "metadata": {},
+                    "lines": "requires login",
+                },
+            }]})
+            result = self.run_report(outdir, "--scan-root", tmp)
+            self.assertEqual(result.returncode, 0)
+            data = json.loads((outdir / "report.json").read_text(encoding="utf-8"))
+            item = data["findings"][0]
+        self.assertIn("return redirect", item["masked_snippet"])
+        self.assertNotIn("requires login", item["masked_snippet"])
+        self.assertEqual(item["secret_type"], "none")
+
+    def test_jwt_role_anon(self):
+        self.assertEqual(report._derive_jwt_role(self._jwt("anon")), "anon")
 
 
 class CliTests(unittest.TestCase):
