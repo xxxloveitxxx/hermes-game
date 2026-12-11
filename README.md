@@ -115,6 +115,19 @@ reason and are logged to `out/suppressed.json`.
 The free preview (`FREE=1`) shows only `unknown` findings and reports how many
 were classified or suppressed.
 
+### Global suppressions for third-party scans
+
+For repos you don't control, pass a global rules file:
+
+```bash
+GLOBAL_SCANIGNORE=kit-scanignore.example.json bash bin/scan-list.sh
+bash bin/scan.sh --global-scanignore kit-scanignore.example.json /path/to/repo out
+```
+
+Target `.scanignore` rules are checked first, so a repo can override the global
+baseline. `kit-scanignore.example.json` is a conservative starting point and is
+not applied automatically.
+
 ### Scan a list of remote repositories
 
 `bin/scan-list.sh` clones each repo in a list (full history, so secret scanning

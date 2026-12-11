@@ -1,12 +1,28 @@
 #!/usr/bin/env bash
 # Run the scanner suite against a target and build the report.
-# Usage: bash bin/scan.sh [target] [outdir]
+# Usage: bash bin/scan.sh [--global-scanignore FILE] [target] [outdir]
 # Set FAIL_ON=critical|high|medium|low to exit non-zero on findings (default: none).
 # Set FREE=1 to write the gated preview report (top 5, no fix guidance).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$HOME/.local/bin:$PATH"
+
+GLOBAL_SCANIGNORE="${GLOBAL_SCANIGNORE:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --global-scanignore)
+      if [ $# -lt 2 ]; then
+        echo "ERROR: --global-scanignore needs a path." >&2
+        exit 1
+      fi
+      GLOBAL_SCANIGNORE="$2"
+      shift 2
+      ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
 
 TARGET="${1:-.}"
 OUT="${2:-out}"
@@ -104,6 +120,6 @@ fi
   echo "syft:     $(syft version 2>/dev/null | head -n1 || echo n/a)"
 } > "$OUT/versions.txt"
 
-ARGS=(--out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON" --strip-prefix "$TARGET_ABS" --scan-root "$TARGET_ABS")
+ARGS=(--out "$OUT" --target "$NAME" --top 5 --fail-on "$FAIL_ON" --strip-prefix "$TARGET_ABS" --scan-root "$TARGET_ABS" --global-scanignore "$GLOBAL_SCANIGNORE")
 [ "$FREE" = "1" ] && ARGS+=(--free)
 python3 "$SCRIPT_DIR/report.py" "${ARGS[@]}"

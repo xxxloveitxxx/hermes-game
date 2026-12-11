@@ -315,6 +315,50 @@ class CliTests(unittest.TestCase):
             self.assertEqual(suppressed[0]["reason"], "Intentional placeholder")
             self.assertEqual(suppressed[0]["classified_as"], "unknown")
 
+    def test_global_scanignore_applies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            global_rules = outdir / "global.json"
+            global_rules.write_text(json.dumps({"rules": [
+                {"path": "tests/*", "tool": "gitleaks", "reason": "Global test fixture rule"}
+            ]}), encoding="utf-8")
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Generic API Key",
+                "File": "tests/test_api.py",
+                "StartLine": 1,
+            }])
+            result = self.run_report(
+                outdir, "--scan-root", tmp, "--global-scanignore", str(global_rules)
+            )
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("Context:** suppressed: Global test fixture rule", text)
+            suppressed = json.loads((outdir / "suppressed.json").read_text(encoding="utf-8"))
+            self.assertEqual(suppressed[0]["rule_file"], str(global_rules))
+
+    def test_target_scanignore_takes_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / ".scanignore").write_text(json.dumps([
+                {"path": "src/config.py", "reason": "Target rule"}
+            ]), encoding="utf-8")
+            global_rules = outdir / "global.json"
+            global_rules.write_text(json.dumps({"rules": [
+                {"path": "src/config.py", "reason": "Global rule"}
+            ]}), encoding="utf-8")
+            write_json(outdir / "gitleaks.json", [{
+                "Description": "Generic API Key",
+                "File": "src/config.py",
+                "StartLine": 10,
+            }])
+            result = self.run_report(
+                outdir, "--scan-root", tmp, "--global-scanignore", str(global_rules)
+            )
+            self.assertEqual(result.returncode, 0)
+            text = (outdir / "report.md").read_text(encoding="utf-8")
+            self.assertIn("suppressed: Target rule", text)
+            self.assertNotIn("suppressed: Global rule", text)
+
     def test_free_preview_hides_classified_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
             outdir = Path(tmp)

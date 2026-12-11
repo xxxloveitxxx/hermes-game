@@ -1,0 +1,21 @@
+{
+  "_comment": "Conservative global suppressions for third-party scans. Pass explicitly with --global-scanignore or GLOBAL_SCANIGNORE. This file is not applied automatically.",
+  "rules": [
+    {
+      "path": "*/test/fake_*",
+      "tool": "gitleaks",
+      "reason": "Fake certificates in test fixtures"
+    },
+    {
+      "path": "third_party/*fake_*.h",
+      "tool": "gitleaks",
+      "reason": "Fake certificates in vendored test fixtures"
+    },
+    {
+      "path": "*/testdata/*",
+      "tool": "gitleaks",
+      "rule": "generic api key",
+      "reason": "Fake API keys in test data"
+    }
+  ]
+}

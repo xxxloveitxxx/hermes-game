@@ -98,6 +98,20 @@ class ScanignoreTests(unittest.TestCase):
             scanignore.check_suppression(finding(), [{"reason": "match everything"}])
         )
 
+    def test_load_scanignore_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "global.json"
+            path.write_text(json.dumps({"rules": [
+                {"path": "third_party/*", "tool": "gitleaks"}
+            ]}), encoding="utf-8")
+            rules = scanignore.load_scanignore_file(str(path))
+            self.assertEqual(len(rules), 1)
+            self.assertEqual(rules[0]["_source"], str(path))
+
+    def test_kit_example_loads(self):
+        rules = scanignore.load_scanignore_file(str(ROOT / "kit-scanignore.example.json"))
+        self.assertGreaterEqual(len(rules), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

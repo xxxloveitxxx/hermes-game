@@ -14,9 +14,10 @@ import sys
 SCANIGNORE_FILE = ".scanignore"
 
 
-def load_scanignore(repo_root: str) -> list[dict]:
-    path = os.path.join(repo_root, SCANIGNORE_FILE)
+def _load_rules(path: str, source: str, missing_ok: bool = True) -> list[dict]:
     if not os.path.exists(path):
+        if not missing_ok:
+            print(f"warning: {path} not found", file=sys.stderr)
         return []
     try:
         with open(path, encoding="utf-8") as handle:
@@ -28,7 +29,15 @@ def load_scanignore(repo_root: str) -> list[dict]:
         data = data.get("rules", [])
     if not isinstance(data, list):
         return []
-    return [rule for rule in data if isinstance(rule, dict)]
+    return [{**rule, "_source": source} for rule in data if isinstance(rule, dict)]
+
+
+def load_scanignore(repo_root: str) -> list[dict]:
+    return _load_rules(os.path.join(repo_root, SCANIGNORE_FILE), SCANIGNORE_FILE)
+
+
+def load_scanignore_file(path: str) -> list[dict]:
+    return _load_rules(path, path, missing_ok=False)
 
 
 def _normalize(path: str) -> str:
@@ -68,6 +77,7 @@ def check_suppression(finding, rules: list[dict]) -> dict | None:
         return {
             "reason": rule.get("reason", "Explicitly ignored by .scanignore"),
             "rule_source": source,
+            "rule_file": rule.get("_source", ""),
         }
     return None
 

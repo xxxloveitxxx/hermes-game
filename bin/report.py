@@ -14,7 +14,12 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from classifier import classify_path
-from scanignore import check_suppression, load_scanignore, write_suppressed
+from scanignore import (
+    check_suppression,
+    load_scanignore,
+    load_scanignore_file,
+    write_suppressed,
+)
 
 SEVERITIES = ["critical", "high", "medium", "low", "info"]
 SEV_RANK = {severity: index for index, severity in enumerate(SEVERITIES)}
@@ -199,8 +204,12 @@ def strip_prefix(findings: list[Finding], prefix: str) -> list[Finding]:
     return findings
 
 
-def apply_context(findings: list[Finding], scan_root: str) -> list[dict]:
+def apply_context(
+    findings: list[Finding], scan_root: str, global_scanignore: str = ""
+) -> list[dict]:
     rules = load_scanignore(scan_root)
+    if global_scanignore:
+        rules += load_scanignore_file(global_scanignore)
     suppressed: list[dict] = []
     for finding in findings:
         filepath = re.sub(r":\d+$", "", finding.location)
@@ -214,6 +223,7 @@ def apply_context(findings: list[Finding], scan_root: str) -> list[dict]:
                 "finding": finding.title,
                 "reason": suppression["reason"],
                 "rule_source": suppression.get("rule_source", ""),
+                "rule_file": suppression.get("rule_file", ""),
                 "classified_as": classify_path(filepath),
             })
     return suppressed
@@ -355,6 +365,11 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=5, help="number of priority findings")
     parser.add_argument("--scan-root", default=".", help="repo root containing .scanignore")
     parser.add_argument(
+        "--global-scanignore",
+        default="",
+        help="extra .scanignore-style rules for third-party scans",
+    )
+    parser.add_argument(
         "--strip-prefix",
         default="",
         help="remove this path prefix from finding locations",
@@ -380,7 +395,7 @@ def main() -> None:
     )
     findings = strip_prefix(findings, args.strip_prefix)
     findings = dedupe(findings)
-    suppressed = apply_context(findings, args.scan_root)
+    suppressed = apply_context(findings, args.scan_root, args.global_scanignore)
     findings.sort(key=sort_key)
     write_suppressed(suppressed, args.out)
 

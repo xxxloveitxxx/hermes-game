@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Batch scan a list of remote git repositories.
 # Usage: bash bin/scan-list.sh [--keep] <repos.txt> [output_dir]
+# Set GLOBAL_SCANIGNORE=path to apply global rules to every repo.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export GLOBAL_SCANIGNORE="${GLOBAL_SCANIGNORE:-}"
 
 KEEP=false
 DRY_RUN=false
